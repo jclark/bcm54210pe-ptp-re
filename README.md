@@ -585,5 +585,3 @@ Where a field has bits for several ports, only port 0 is listed.
 - Measurements on Raspberry Pi CM4 and CM5 boards with linuxptp 4.2 against an Intel I226,
   with packet captures at the I226, register reads on the CM5,
   and register experiments on the CM4 with captures of received messages on the CM4.
-- The rpi-cm4-ptp-guide (https://github.com/jclark/rpi-cm4-ptp-guide) and SatPulse's
-  documentation (https://satpulse.net/howtos/measure.html), for PPS input on the CM4 and the SYNC_OUT pulse width.
