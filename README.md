@@ -80,34 +80,8 @@ so only the bits for port 0 matter.
 For example, SLICE_CTRL has the transmit enable for port n in bit n
 and the receive enable in bit 8+n.
 
-### Table
-
-The register names are those used by the Linux driver.
-
-| Function | Registers | Expansion address |
-| --- | --- | --- |
-| Enable packet processing in each direction | SLICE_CTRL | 0x0810 |
-| Mode for each transmitted event message type | TX_EVENT_MODE | 0x0811 |
-| Mode for each received event message type | RX_EVENT_MODE | 0x0819 |
-| Enable capture of transmit and receive timestamps | TX_TS_CAPTURE, RX_TS_CAPTURE | 0x0821, 0x0822 |
-| Load the time code | TIME_CODE_0..4 | 0x0854..0x0858 |
-| Heartbeat timestamp format | DPLL_SELECT | 0x085B |
-| Shadow values to load at every framesync, and at the next | SHADOW_CTRL, SHADOW_LOAD | 0x085C, 0x085D |
-| Interrupt mask and status | INTR_MASK, INTR_STATUS | 0x085E, 0x085F |
-| Packet recognition | TX_CTL, RX_CTL | 0x0860, 0x0861 |
-| Frequency | NCO_FREQ_LSB, NCO_FREQ_MSB | 0x0873, 0x0874 |
-| Load the local time; frequency source | NCO_TIME_0, NCO_TIME_1, NCO_TIME_2_CTRL | 0x0875..0x0877 |
-| SYNC_OUT pulse widths and interval | SYNC_OUT_0..2 | 0x0878..0x087A |
-| SYNC_IN divider | SYNC_IN_DIVIDER | 0x087B |
-| SYNC_OUT target time | SYNOUT_TS_0..2 | 0x087C..0x087E |
-| Clock mode, framesync sources, capture, SYNC_OUT mode | NSE_CTRL | 0x087F |
-| Read a transmit timestamp | TS_READ_CTRL, TS_REG_0..3, TS_INFO_0..1 | 0x0885, 0x0889..0x088B, 0x08C4, 0x088C..0x088D |
-| Read a heartbeat timestamp | HB_STAT_CTRL, HB_REG_0..4 | 0x088E, 0x0886..0x0888, 0x08EC..0x08ED |
-| Timestamp format for packets | TIMECODE_CTRL | 0x08C3 |
-| Enable start-of-packet capture | TIME_SYNC | 0x0FF5 |
-
-The Linux driver does not use INTR_MASK, RX_TS_CAPTURE, HB_REG_4, TX_CTL or RX_CTL.
-TX_CTL and RX_CTL are named here as OpenBCM names them.
+The register reference at the end gives the bit fields of each register.
+Names are those of the Linux driver, or OpenBCM's where Linux has none.
 
 ## PTP hardware clock
 
@@ -133,7 +107,7 @@ Whether writing those bits with bit 14 clear changes the frequency source is not
 Bits 15:14 of NSE_CTRL select the global mode of the clock.
 OpenBCM gives three values:
 1 free-running, 2 synchronized from SYNC_IN, and 3 CPU.
-The Linux driver uses 3.
+Everything in this document was observed in mode 3.
 
 ### Time
 
@@ -156,7 +130,7 @@ The two forms advance together, but are loaded separately.
 For SYNC_OUT pulses to be timed correctly,
 the local time must be loaded with the same instant as the time code,
 expressed in nanoseconds.
-The Linux driver loads both in the same framesync.
+Both can be loaded in the same framesync.
 Since the local time can only be loaded to a multiple of 16 ns,
 it can be up to 15 ns behind the time code.
 This is inferred from the formats, not measured.
@@ -187,8 +161,7 @@ OpenBCM lists four:
 A CPU framesync needs a 0 to 1 transition of bit 5.
 How long after the MDIO write the framesync happens has not been measured.
 
-Bit 12 of NSE_CTRL must be set for a framesync to load the time code.
-The Linux driver calls it NSE_INIT.
+Bit 12 of NSE_CTRL (NSE_INIT) must be set for a framesync to load the time code.
 OpenBCM calls it framesync enable,
 and describes it as initializing the NSE block.
 
@@ -214,7 +187,6 @@ SHADOW_LOAD selects the groups to load at the next framesync.
 SHADOW_CTRL selects groups to load at every framesync.
 With bit 12 of NSE_CTRL set, SHADOW_LOAD clears itself after the load;
 otherwise software clears it.
-This comes from the Linux driver, which relies on it.
 
 With SYNC_IN as the source,
 a framesync can make a new time take effect at an external pulse,
@@ -238,8 +210,7 @@ sequenceDiagram
 A framesync can also capture the time at which it happened.
 This is the heartbeat timestamp.
 Bit 13 of NSE_CTRL enables it.
-Bit 6 of DPLL_SELECT selects a heartbeat timestamp of 32 bits of seconds and 32 bits of nanoseconds;
-this comes from the Linux driver only.
+Bit 6 of DPLL_SELECT selects a heartbeat timestamp of 32 bits of seconds and 32 bits of nanoseconds.
 
 Bit 0 of INTR_STATUS is set when a heartbeat timestamp has been captured.
 To read the timestamp,
@@ -251,7 +222,6 @@ What HB_REG_4 holds is not known.
 
 A CPU framesync with capture enabled reads the clock:
 the timestamp is the time of the framesync.
-The Linux driver reads the PHC this way.
 
 Several things about the heartbeat capture are not known:
 what clears bit 0 of INTR_STATUS;
@@ -283,8 +253,8 @@ An edge in that window is not timestamped.
 SYNC_IN_DIVIDER is set to 1 for a PPS input.
 OpenBCM calls this register a timestamp divider.
 What other values do is not known.
-The Linux driver supports rising edges only;
-whether the PHY can capture falling edges is not known.
+Rising edges are captured.
+Whether falling edges can be captured is not known.
 
 ### Pins
 
@@ -342,9 +312,8 @@ They take effect at a framesync.
 A one-shot pulse is armed by a 0 to 1 transition of NSE_CTRL bit 0,
 together with bit 12.
 
-The Linux driver generates a PPS with a one-shot pulse each second,
-setting up each pulse before it is due.
-It does not use the pulse train.
+A pulse per second can be generated by arming a one-shot pulse for each second
+before it is due.
 Nothing in this section has been measured in this work.
 
 ## Packet timestamping
@@ -394,8 +363,8 @@ transmitted messages are recognized all the same.
 SLICE_CTRL bit 0 enables transmit processing for port 0,
 and bit 8 receive processing.
 TX_TS_CAPTURE bit 0 enables capture of transmit timestamps.
-TIME_SYNC bit 0 enables start-of-packet capture;
-the Linux driver sets it, and nothing more is known about it.
+TIME_SYNC bit 0 enables start-of-packet capture, according to the Linux driver;
+nothing more is known about it.
 RX_TS_CAPTURE reads 0, and receive timestamps are inserted into messages all the same.
 What setting it does is not known.
 
@@ -445,7 +414,6 @@ flowchart LR
 
 The table says how each entry is known:
 measured on the CM4 or CM5, inferred, or not known.
-The names are the Linux driver's.
 
 | Mode | Transmit | Receive |
 | --- | --- | --- |
@@ -514,6 +482,82 @@ has not been examined directly.
 ### Latency
 
 The hardware does not correct timestamps for the PHY's ingress and egress latency.
+
+## Register reference
+
+Bits not listed are not known.
+The Source column says where each field comes from:
+L the Linux driver, O OpenBCM, M measurement.
+Where a field has bits for several ports, only port 0 is listed.
+
+| Address | Register | Bits | Field | Source |
+| --- | --- | --- | --- | --- |
+| 0x0810 | SLICE_CTRL | 0 | transmit processing enable | L, O, M |
+| | | 8 | receive processing enable | L, O, M |
+| 0x0811 | TX_EVENT_MODE | 1:0 | Sync transmit mode | L, O, M |
+| | | 3:2 | Delay_Req transmit mode | L, O, M |
+| | | 5:4 | Pdelay_Req transmit mode | L, O, M |
+| | | 7:6 | Pdelay_Resp transmit mode | L, O, M |
+| | | 15:8 | the same fields, for the "CPU" side | L |
+| 0x0819 | RX_EVENT_MODE | 7:0 | receive modes, laid out as TX_EVENT_MODE | L, O, M |
+| | | 15:8 | the same fields, for the "CPU" side | L |
+| 0x0821 | TX_TS_CAPTURE | 0 | transmit timestamp capture enable | L, O |
+| 0x0822 | RX_TS_CAPTURE | 0 | not known; reads 0 with receive insertion working | M |
+| 0x0854 | TIME_CODE_0 | 15:0 | time code nanoseconds, bits 15:0 | L |
+| 0x0855 | TIME_CODE_1 | 15:0 | time code nanoseconds, bits 31:16 | L |
+| 0x0856 | TIME_CODE_2 | 15:0 | time code seconds, bits 15:0 | L |
+| 0x0857 | TIME_CODE_3 | 15:0 | time code seconds, bits 31:16 | L |
+| 0x0858 | TIME_CODE_4 | 15:0 | time code seconds, bits 47:32 | L |
+| 0x085B | DPLL_SELECT | 6 | heartbeat timestamp in seconds and nanoseconds | L |
+| 0x085C | SHADOW_CTRL | 10, 9, 7, 6 | load at every framesync: time code, SYNC_OUT, local time, frequency | L, O |
+| 0x085D | SHADOW_LOAD | 10, 9, 7, 6 | load at the next framesync: the same groups | L, O |
+| 0x085E | INTR_MASK | | not known | |
+| 0x085F | INTR_STATUS | 0 | heartbeat timestamp captured | L, M |
+| | | 1 | transmit timestamp waiting | L, M |
+| 0x0860 | TX_CTL | | packet recognition on transmit; reads 0xc000 | O, M |
+| 0x0861 | RX_CTL | 3:0 | recognition of 802.1AS, L2, UDPv4, UDPv6 on receive; reads 0x000f | O, M |
+| 0x0873 | NCO_FREQ_LSB | 15:0 | NCO increment, bits 15:0, in units of 2^-28 ns | L |
+| 0x0874 | NCO_FREQ_MSB | 15:0 | NCO increment, bits 31:16 | L |
+| 0x0875 | NCO_TIME_0 | 15:0 | local time to load, bits 19:4 | L |
+| 0x0876 | NCO_TIME_1 | 15:0 | local time to load, bits 35:20 | L |
+| 0x0877 | NCO_TIME_2_CTRL | 11:0 | local time to load, bits 47:36 | L |
+| | | 14 | frequency from NCO_FREQ (FREQ_MDIO_SEL) | L, O |
+| 0x0878 | SYNC_OUT_0 | 15:0 | pulse train interval, bits 15:0 | L, O |
+| 0x0879 | SYNC_OUT_1 | 13:0 | pulse train interval, bits 29:16 | L, O |
+| | | 15:14 | pulse 1 width, bits 1:0 | L, O |
+| 0x087A | SYNC_OUT_2 | 6:0 | pulse 1 width, bits 8:2 | L, O |
+| | | 15:7 | pulse 2 width | L, O |
+| 0x087B | SYNC_IN_DIVIDER | | timestamp divider; 1 for every edge | L, O |
+| 0x087C | SYNOUT_TS_0 | 15:0 | SYNC_OUT target local time, bits 15:0 (bits 3:0 unused, per OpenBCM) | L, O |
+| 0x087D | SYNOUT_TS_1 | 15:0 | target, bits 31:16 | L, O |
+| 0x087E | SYNOUT_TS_2 | 15:0 | target, bits 47:32 | L, O |
+| 0x087F | NSE_CTRL | 1:0 | SYNC_OUT mode: 0 off, 1 one-shot, 2 pulse train, 3 pulse train with sync | L, O |
+| | | 2 | framesync source SYNC_IN0 | O |
+| | | 3 | framesync source SYNC_IN1 | L, O, M |
+| | | 4 | framesync source SYNC_OUT | O |
+| | | 5 | framesync source CPU; a 0 to 1 transition triggers a framesync | L, O, M |
+| | | 12 | NSE_INIT, framesync enable; needed to load the time code | L, O |
+| | | 13 | heartbeat capture enable | L, O, M |
+| | | 15:14 | global mode: 1 free-running, 2 SYNC_IN, 3 CPU | L, O |
+| 0x0885 | TS_READ_CTRL | 0 | start reading a transmit timestamp | L |
+| | | 1 | end reading | L |
+| 0x0886 | HB_REG_0 | 15:0 | heartbeat nanoseconds, bits 15:0 | L, M |
+| 0x0887 | HB_REG_1 | 15:0 | heartbeat nanoseconds, bits 31:16 | L, M |
+| 0x0888 | HB_REG_2 | 15:0 | heartbeat seconds, bits 15:0 | L, M |
+| 0x08EC | HB_REG_3 | 15:0 | heartbeat seconds, bits 31:16 | L, M |
+| 0x08ED | HB_REG_4 | | not known | L |
+| 0x0889 | TS_REG_0 | 15:0 | transmit timestamp nanoseconds, bits 15:0 | L, M |
+| 0x088A | TS_REG_1 | 15:0 | transmit timestamp nanoseconds, bits 31:16 | L, M |
+| 0x088B | TS_REG_2 | 15:0 | transmit timestamp seconds, bits 15:0 | L, M |
+| 0x08C4 | TS_REG_3 | 15:0 | transmit timestamp seconds, bits 31:16 | L, M |
+| 0x088C | TS_INFO_0 | 15:0 | sequenceId of the message | L, M |
+| 0x088D | TS_INFO_1 | 11 | set for a transmitted message | L |
+| | | 15:12 | message type | L, M |
+| 0x088E | HB_STAT_CTRL | 10 | start reading a heartbeat timestamp | L, O |
+| | | 11 | end reading | L, O |
+| 0x08C3 | TIMECODE_CTRL | 0 | 64-bit (seconds and nanoseconds) transmit timestamps | L, O |
+| | | 8 | the same for receive | O |
+| 0x0FF5 | TIME_SYNC | 0 | start-of-packet capture enable | L |
 
 ## Not known
 
