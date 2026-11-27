@@ -515,7 +515,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x085F | INTR_STATUS | 0 | heartbeat timestamp captured | L, M |
 | | | 1 | transmit timestamp waiting | L, M |
 | 0x0860 | TX_CTL | | packet recognition on transmit; reads 0xc000 | O, M |
-| 0x0861 | RX_CTL | 3:0 | recognition of 802.1AS, L2, UDPv4, UDPv6 on receive; reads 0x000f | O, M |
+| 0x0861 | RX_CTL | 3:0 | recognition enables on receive for 802.1AS, L2, UDPv4 and UDPv6, in OpenBCM's layout; reads 0x000f | O, M |
 | 0x0873 | NCO_FREQ_LSB | 15:0 | NCO increment, bits 15:0, in units of 2^-28 ns | L |
 | 0x0874 | NCO_FREQ_MSB | 15:0 | NCO increment, bits 31:16 | L |
 | 0x0875 | NCO_TIME_0 | 15:0 | local time to load, bits 19:4 | L |
