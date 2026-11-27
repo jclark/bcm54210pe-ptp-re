@@ -53,41 +53,6 @@ OpenBCM's documentation of related PHYs says that PTP can be recognized
 directly in Ethernet frames and in UDP over IPv4 or IPv6.
 On the CM4, the PHY was measured with PTP over L2 and over UDP on IPv4 and IPv6.
 
-## Register access
-
-The PTP registers are in the PHY's expansion register space.
-To access one, write its address to MDIO register 0x17,
-then read or write its value through MDIO register 0x15.
-All registers are 16 bits wide.
-Larger values are spread over several registers.
-
-OpenBCM accesses the same registers through a different mechanism, called RDB.
-Its addresses for them are of the form 0xAxx rather than 0x08xx.
-For example, TX_TS_CAPTURE is expansion register 0x0821 in Linux and RDB register 0xA21 in OpenBCM.
-
-The register names below are those used by the Linux driver.
-
-| Function | Registers | Expansion address |
-| --- | --- | --- |
-| Enable packet processing in each direction | SLICE_CTRL | 0x0810 |
-| Select the mode for each transmitted event message type | TX_EVENT_MODE | 0x0811 |
-| Select the mode for each received event message type | RX_EVENT_MODE | 0x0819 |
-| Enable capture of transmit and receive timestamps | TX_TS_CAPTURE, RX_TS_CAPTURE | 0x0821, 0x0822 |
-| Load the time in seconds and nanoseconds | TIME_CODE_0..4 | 0x0854..0x0858 |
-| Select the heartbeat timestamp format | DPLL_SELECT | 0x085B |
-| Select values to load on a framesync | SHADOW_CTRL, SHADOW_LOAD | 0x085C, 0x085D |
-| Interrupt mask and status | INTR_MASK, INTR_STATUS | 0x085E, 0x085F |
-| Clock frequency | NCO_FREQ_LSB, NCO_FREQ_MSB | 0x0873, 0x0874 |
-| Load the local time; frequency source | NCO_TIME_0, NCO_TIME_1, NCO_TIME_2_CTRL | 0x0875..0x0877 |
-| SYNC_OUT pulse width and interval | SYNC_OUT_0..2 | 0x0878..0x087A |
-| SYNC_IN divider | SYNC_IN_DIVIDER | 0x087B |
-| SYNC_OUT target time | SYNOUT_TS_0..2 | 0x087C..0x087E |
-| Clock mode, framesync sources, capture, SYNC_OUT | NSE_CTRL | 0x087F |
-| Read a packet timestamp | TS_READ_CTRL, TS_REG_0..3, TS_INFO_0..1 | 0x0885, 0x0889..0x088B, 0x08C4, 0x088C..0x088D |
-| Read a heartbeat timestamp | HB_STAT_CTRL, HB_REG_0..4 | 0x088E, 0x0886..0x0888, 0x08EC..0x08ED |
-| Timestamp format for packets | TIMECODE_CTRL | 0x08C3 |
-| Enable timestamp capture | TIME_SYNC | 0x0FF5 |
-
 ## PTP hardware clock
 
 ### Frequency
@@ -201,6 +166,93 @@ Heartbeat timestamps and packet timestamps are stored separately,
 with separate read sequences.
 Bit 0 of INTR_STATUS (INTC_FSYNC) is set when a heartbeat timestamp is waiting,
 and bit 1 (INTC_SOP) when a packet timestamp is.
+
+## External timestamps
+
+The PHY timestamps an edge on a SYNC_IN input using a framesync with capture enabled.
+The edge triggers a framesync,
+and the framesync captures the time as a heartbeat timestamp.
+Linux calls this an external timestamp (EXTTS).
+
+To enable it, the Linux driver selects SYNC_IN1 as the framesync source (NSE_CTRL bit 3)
+and enables capture (bit 13).
+SYNC_IN1 is the input that shares the SYNC_OUT pin,
+so the driver offers a single pin, named SYNC_OUT,
+which can be used for either external timestamps or periodic output, but not both at once.
+SYNC_IN_DIVIDER is set to 1, so every edge causes a framesync.
+The driver supports rising edges only.
+
+The PHY holds one heartbeat timestamp at a time,
+and sets bit 0 of INTR_STATUS (INTC_FSYNC) when it has one.
+The Linux driver does not use an interrupt for this:
+it polls INTR_STATUS every 250 ms,
+and reads the timestamp through HB_REG_0..3 between a start and an end write to HB_STAT_CTRL,
+in the same way as a packet timestamp.
+So it reports at most one edge per poll,
+which is enough for a PPS input.
+What the PHY does with a second edge before the first timestamp is read is not known.
+
+A framesync from SYNC_IN also loads any shadow values that software has selected.
+
+Reading the clock and external timestamps share the heartbeat capture.
+While the Linux driver reads the clock,
+it turns off the SYNC_IN source,
+so an edge that arrives in that window is not timestamped.
+
+On the CM4, SYNC_IN and SYNC_OUT are pins 16 and 18 of the module connector.
+On the CM5, pin 16 is no longer SYNC_IN,
+and pin 18, SYNC_OUT, can be configured as an input.
+The Linux driver uses pin 18 on both,
+since it is the pin that SYNC_IN1 shares with SYNC_OUT.
+
+## Periodic output
+
+The PHY generates pulses on SYNC_OUT from its clock.
+Linux calls this periodic output (PEROUT).
+The output is driven by comparing the clock's local time with a target time:
+when the local time reaches the target, the PHY starts a pulse.
+Software sets up the pulse in advance,
+so the timing of the edge does not depend on when software runs.
+
+NSE_CTRL bits 1:0 select the output mode.
+OpenBCM names four:
+
+| Mode | Output |
+| --- | --- |
+| Disabled | nothing |
+| One-shot | one pulse, when the local time reaches the target |
+| Pulse train | pulses repeating at a fixed interval |
+| Pulse train with sync | a pulse train combined with a one-shot pulse |
+
+The target time is in SYNOUT_TS_0..2, as a local time:
+48 bits of nanoseconds, of which bits 47:4 are used,
+so a target has a granularity of 16 ns.
+SYNC_OUT_0..2 hold the interval of a pulse train and two pulse widths:
+
+| Field | Bits | Registers |
+| --- | --- | --- |
+| Interval | 30 | SYNC_OUT_0 bits 15:0, SYNC_OUT_1 bits 13:0 |
+| Pulse 1 width | 9 | SYNC_OUT_1 bits 15:14, SYNC_OUT_2 bits 6:0 |
+| Pulse 2 width | 9 | SYNC_OUT_2 bits 15:7 |
+
+OpenBCM's API describes these lengths in nanoseconds.
+The Linux driver writes them in units of 8 ns,
+so the longest pulse is 511 x 8 ns, about 4.1 us,
+and the longest interval about 8.6 s.
+Like the other clock settings, the target, widths and interval are written to shadow registers,
+and take effect at a framesync
+with the SYNC_OUT group selected in SHADOW_LOAD.
+
+The Linux driver supports only a pulse per second,
+and does not use the pulse train mode.
+It writes the same width to both width fields,
+by default the longest, 4.1 us.
+For each pulse, it reads the clock,
+sets the target to the start of the next second
+(or the one after, if the next is less than 1 ms away),
+selects the SYNC_OUT group in SHADOW_LOAD,
+and triggers a software framesync with one-shot mode enabled.
+It then sets up the following second in the same way.
 
 ## Packet timestamping
 
@@ -332,22 +384,40 @@ at expansion addresses 0x0834/0x0835 and 0x0844/0x0845,
 and a receive link delay at 0x0824/0x0825.
 Writing them had no effect on the timestamps Linux uses.
 
-## SYNC_OUT
+## Register access
 
-The PHY can generate a pulse on SYNC_OUT at a programmed time.
-SYNOUT_TS_0..2 hold the target time, as local time.
-SYNC_OUT_0..2 hold the pulse width and the interval for a pulse train,
-in units of 8 ns.
-NSE_CTRL bits 1:0 select the output mode.
-OpenBCM names four:
-disabled, a one-shot pulse when the time matches the target,
-a pulse train, and a pulse train combined with a one-shot pulse.
-The Linux driver generates a pulse per second
-by programming a one-shot pulse for each second.
-It limits the pulse width to 511 units of 8 ns.
+The PTP registers are in the PHY's expansion register space.
+To access one, write its address to MDIO register 0x17,
+then read or write its value through MDIO register 0x15.
+All registers are 16 bits wide.
+Larger values are spread over several registers.
 
-On the CM4, SYNC_IN and SYNC_OUT are both brought out to the module connector.
-On the CM5, only SYNC_OUT is, and it can be used as an input or an output.
+OpenBCM accesses the same registers through a different mechanism, called RDB.
+Its addresses for them are of the form 0xAxx rather than 0x08xx.
+For example, TX_TS_CAPTURE is expansion register 0x0821 in Linux and RDB register 0xA21 in OpenBCM.
+
+The register names below are those used by the Linux driver.
+
+| Function | Registers | Expansion address |
+| --- | --- | --- |
+| Enable packet processing in each direction | SLICE_CTRL | 0x0810 |
+| Select the mode for each transmitted event message type | TX_EVENT_MODE | 0x0811 |
+| Select the mode for each received event message type | RX_EVENT_MODE | 0x0819 |
+| Enable capture of transmit and receive timestamps | TX_TS_CAPTURE, RX_TS_CAPTURE | 0x0821, 0x0822 |
+| Load the time in seconds and nanoseconds | TIME_CODE_0..4 | 0x0854..0x0858 |
+| Select the heartbeat timestamp format | DPLL_SELECT | 0x085B |
+| Select values to load on a framesync | SHADOW_CTRL, SHADOW_LOAD | 0x085C, 0x085D |
+| Interrupt mask and status | INTR_MASK, INTR_STATUS | 0x085E, 0x085F |
+| Clock frequency | NCO_FREQ_LSB, NCO_FREQ_MSB | 0x0873, 0x0874 |
+| Load the local time; frequency source | NCO_TIME_0, NCO_TIME_1, NCO_TIME_2_CTRL | 0x0875..0x0877 |
+| SYNC_OUT pulse width and interval | SYNC_OUT_0..2 | 0x0878..0x087A |
+| SYNC_IN divider | SYNC_IN_DIVIDER | 0x087B |
+| SYNC_OUT target time | SYNOUT_TS_0..2 | 0x087C..0x087E |
+| Clock mode, framesync sources, capture, SYNC_OUT | NSE_CTRL | 0x087F |
+| Read a packet timestamp | TS_READ_CTRL, TS_REG_0..3, TS_INFO_0..1 | 0x0885, 0x0889..0x088B, 0x08C4, 0x088C..0x088D |
+| Read a heartbeat timestamp | HB_STAT_CTRL, HB_REG_0..4 | 0x088E, 0x0886..0x0888, 0x08EC..0x08ED |
+| Timestamp format for packets | TIMECODE_CTRL | 0x08C3 |
+| Enable timestamp capture | TIME_SYNC | 0x0FF5 |
 
 ## Sources
 
