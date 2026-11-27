@@ -88,7 +88,7 @@ The register names below are those used by the Linux driver.
 | Timestamp format for packets | TIMECODE_CTRL | 0x08C3 |
 | Enable timestamp capture | TIME_SYNC | 0x0FF5 |
 
-## The clock
+## PTP hardware clock
 
 ### Frequency
 
