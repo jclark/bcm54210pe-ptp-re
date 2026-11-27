@@ -209,6 +209,17 @@ sequenceDiagram
     ACT-->>SW: heartbeat timestamp of the framesync, if capture is enabled
 ```
 
+#### Adjusting the time
+
+The time can only be changed by loading a new time code and local time.
+OpenBCM has a timestamp delta register for related PHYs (RDB 0xAF7),
+which adds a 14-bit signed value to the time code, the local time or both.
+On this PHY, writing the corresponding expansion address, 0x08F7,
+had no visible effect on the clock, with or without a framesync,
+and the register always read 0.
+Whether the register exists in RDB space on this PHY was not tested:
+that needs the PHY switched from legacy access to RDB access.
+
 #### Capturing the time
 
 A framesync can also capture the time at which it happened.
@@ -603,6 +614,7 @@ Most of them can be answered by writing registers.
 - What the PHY does to the UDP checksum of a received UDPv6 message in receive modes 2 and 3.
 - The unit of the SYNC_OUT interval, and whether SYNOUT_TS bits 3:0 matter.
 - Which framesync source the CM4's SYNC_IN pin feeds.
+- Whether the timestamp delta register exists at RDB 0xAF7.
 
 ## Sources
 
