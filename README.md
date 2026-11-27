@@ -133,20 +133,23 @@ the driver sets both at initialization.
 OpenBCM also describes a 48-bit binary capture form for related PHYs.
 The 16 ns granularity of the local time load does not apply to timestamps.
 
-### Shadow registers and framesync
+### Framesync
 
-A new time or frequency takes several 16-bit register writes.
-These go into shadow registers,
-and SHADOW_LOAD selects which groups of values are to be loaded:
-time code, local time, frequency, SYNC_OUT settings.
-The selected values take effect together at the next framesync.
+A framesync is a single instant at which the clock acts on settings
+that software has prepared in advance.
+It is the clock's way of making something happen at a precise time,
+rather than at whatever time an MDIO write happens to arrive.
+A framesync does two things, each of which software enables separately:
+it can load new settings into the clock,
+and it can capture the current time.
+It has nothing to do with packets,
+and it can happen with no Ethernet traffic.
 
-A framesync is an event inside the clock.
-It is not tied to any packet, and it can happen with no Ethernet traffic.
-Bits 5:2 of NSE_CTRL select its sources.
+A framesync is triggered by an event from a source that software selects.
+Bits 5:2 of NSE_CTRL select the sources.
 OpenBCM lists four:
 
-| Source | Framesync |
+| Source | Event |
 | --- | --- |
 | SYNC_IN0 | a long pulse on the SYNC_IN0 pin |
 | SYNC_IN1 | an edge on SYNC_IN1, which can share the SYNC_OUT pin |
@@ -156,6 +159,20 @@ OpenBCM lists four:
 The Linux driver uses the CPU source (bit 5, NSE_CPU_FRAMESYNC)
 and SYNC_IN1 (bit 3, NSE_SYNC1_FRAMESYNC).
 A software framesync needs a 0 to 1 transition of bit 5.
+
+#### Loading settings
+
+Setting the time or the frequency takes several 16-bit register writes.
+If each write took effect at once,
+the clock would run for a while with a mixture of old and new values.
+Instead, the writes go into shadow registers,
+and the clock keeps running on its active values.
+SHADOW_LOAD selects which groups of shadow values are to be loaded:
+time code, local time, frequency, SYNC_OUT settings.
+At the next framesync, the selected groups become active together.
+With SYNC_IN as the source,
+this lets a new time take effect exactly at an external pulse,
+such as a PPS edge.
 
 ```mermaid
 sequenceDiagram
@@ -169,7 +186,9 @@ sequenceDiagram
     ACT-->>SW: heartbeat timestamp of the framesync, if enabled
 ```
 
-A framesync can also capture the time.
+#### Capturing the time
+
+A framesync can also capture the time at which it happened.
 This is the heartbeat timestamp,
 enabled by bit 13 of NSE_CTRL (NSE_CAPTURE_EN)
 and read through HB_REG_0..4.
