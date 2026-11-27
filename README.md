@@ -103,7 +103,7 @@ or the frequency adjustment is lost.
 ### Global mode
 
 Bits 15:14 of NSE_CTRL select the global mode of the clock.
-OpenBCM gives three values:
+The values are
 1 free-running, 2 synchronized from SYNC_IN, and 3 CPU.
 This document describes mode 3.
 
@@ -145,8 +145,7 @@ It has nothing to do with packets,
 and it can happen with no Ethernet traffic.
 
 A framesync is triggered by an event from a source that software selects.
-Bits 5:2 of NSE_CTRL select the sources.
-OpenBCM lists four:
+Bits 5:2 of NSE_CTRL select the sources:
 
 | Source | Event | NSE_CTRL bit |
 | --- | --- | --- |
@@ -269,8 +268,7 @@ when the local time reaches the target, the PHY starts a pulse.
 Software sets up the pulse in advance,
 so the timing of the edge does not depend on when software runs.
 
-NSE_CTRL bits 1:0 select the output mode.
-OpenBCM names four:
+NSE_CTRL bits 1:0 select the output mode:
 
 | Value | Mode | Output |
 | --- | --- | --- |
@@ -484,7 +482,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x085F | INTR_STATUS | 0 | heartbeat timestamp captured; cleared by reading the heartbeat timestamp |
 | | | 1 | transmit timestamp waiting |
 | 0x0860 | TX_CTL | | packet recognition on transmit; reads 0xc000 |
-| 0x0861 | RX_CTL | 3:0 | recognition enables on receive for 802.1AS, L2, UDPv4 and UDPv6, in OpenBCM's layout; reads 0x000f |
+| 0x0861 | RX_CTL | 3:0 | recognition enables on receive for 802.1AS, L2, UDPv4 and UDPv6; reset value 0x000f |
 | 0x0873 | NCO_FREQ_LSB | 15:0 | NCO increment, bits 15:0, in units of 2^-28 ns |
 | 0x0874 | NCO_FREQ_MSB | 15:0 | NCO increment, bits 31:16 |
 | 0x0875 | NCO_TIME_0 | 15:0 | local time to load, bits 19:4 |
@@ -497,7 +495,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x087A | SYNC_OUT_2 | 6:0 | pulse 1 width, bits 8:2 |
 | | | 15:7 | pulse 2 width |
 | 0x087B | SYNC_IN_DIVIDER | | timestamp divider; 1 for every edge |
-| 0x087C | SYNOUT_TS_0 | 15:0 | SYNC_OUT target local time, bits 15:0 (bits 3:0 unused, per OpenBCM) |
+| 0x087C | SYNOUT_TS_0 | 15:0 | SYNC_OUT target local time, bits 15:0 (bits 3:0 unused) |
 | 0x087D | SYNOUT_TS_1 | 15:0 | target, bits 31:16 |
 | 0x087E | SYNOUT_TS_2 | 15:0 | target, bits 47:32 |
 | 0x087F | NSE_CTRL | 1:0 | SYNC_OUT mode: 0 off, 1 one-shot, 2 pulse train, 3 pulse train with sync |
