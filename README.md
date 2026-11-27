@@ -252,7 +252,8 @@ sets the target to the start of the next second
 (or the one after, if the next is less than 1 ms away),
 selects the SYNC_OUT group in SHADOW_LOAD,
 and triggers a software framesync with one-shot mode enabled.
-It then sets up the following second in the same way.
+It runs again about 1 ms after that second starts,
+and sets up the following one in the same way.
 
 ## Packet timestamping
 
