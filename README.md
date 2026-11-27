@@ -98,9 +98,13 @@ The frequency can come from this value
 or from an internal digital phase-locked loop (DPLL).
 Bit 14 of NCO_TIME_2_CTRL (FREQ_MDIO_SEL) selects the value written over MDIO.
 The DPLL is described in OpenBCM's register definitions for related PHYs.
+With bit 14 clear, the clock ignores NCO_FREQ and runs at the nominal 8 ns per tick:
+a clock running 100 ppm fast went back to its unadjusted rate when bit 14 was cleared,
+with NCO_FREQ unchanged, and back to 100 ppm fast when it was set again.
 NCO_TIME_2_CTRL also holds the top 12 bits of the local time to be loaded (below),
-in bits 11:0.
-Whether writing those bits with bit 14 clear changes the frequency source is not known.
+in bits 11:0,
+so writing the local time must also set bit 14,
+or the frequency adjustment is lost.
 
 ### Global mode
 
@@ -213,23 +217,31 @@ Bit 13 of NSE_CTRL enables it.
 Bit 6 of DPLL_SELECT selects a heartbeat timestamp of 32 bits of seconds and 32 bits of nanoseconds.
 
 Bit 0 of INTR_STATUS is set when a heartbeat timestamp has been captured.
+Reading INTR_STATUS does not clear it;
+reading the heartbeat timestamp does.
+A framesync with capture disabled does not set it.
 To read the timestamp,
 write 0x0400 (bit 10) to HB_STAT_CTRL,
 read HB_REG_0 and HB_REG_1 for the nanoseconds and HB_REG_2 and HB_REG_3 for the seconds,
 each low half first,
 then write 0x0800 (bit 11) and then 0 to HB_STAT_CTRL.
-What HB_REG_4 holds is not known.
+HB_REG_4 read 0 in every test.
 
 A CPU framesync with capture enabled reads the clock:
 the timestamp is the time of the framesync.
 
-Several things about the heartbeat capture are not known:
-what clears bit 0 of INTR_STATUS;
-whether the PHY can hold more than one heartbeat timestamp;
-what happens to a captured timestamp that has not been read when the next framesync happens;
-and whether anything records which source caused a framesync.
-Without the last, a timestamp from SYNC_IN cannot be told apart
-from one caused by a CPU framesync.
+The PHY holds one heartbeat timestamp.
+A framesync that happens before the timestamp is read replaces it:
+after three CPU framesyncs a second apart with no read in between,
+the heartbeat timestamp was the time of the third.
+Nothing indicates which source caused a framesync,
+so a timestamp from SYNC_IN cannot be told apart from one caused by a CPU framesync.
+
+A captured heartbeat timestamp does not raise an interrupt,
+even with bit 0 unmasked in INTR_MASK;
+this was tested on the CM5, whose PHY interrupt is wired.
+On the CM4 the PHY interrupt is not wired.
+So software has to poll bit 0 of INTR_STATUS.
 
 ## External timestamps
 
@@ -243,12 +255,16 @@ and enable capture (bit 13).
 A framesync from SYNC_IN1 also loads any shadow values that are selected,
 in SHADOW_LOAD or SHADOW_CTRL.
 
-Since external timestamps and reading the clock use the same capture,
-they cannot happen at once.
-While a CPU framesync is used to read the clock,
-SYNC_IN1 has to be deselected as a source,
-or its edge and the CPU's framesync would be confused.
-An edge in that window is not timestamped.
+External timestamps and reading the clock use the same heartbeat capture,
+so they interfere.
+Reading the clock with a CPU framesync replaces an external timestamp that has not yet been read,
+which is then lost.
+While the clock is being read, SYNC_IN1 has to be deselected as a source,
+or an edge could be taken for the CPU's framesync;
+an edge in that window is not timestamped.
+
+Without an Ethernet carrier, the clock does not run normally:
+an external timestamp then keeps returning the same stale time.
 
 SYNC_IN_DIVIDER is set to 1 for a PPS input.
 OpenBCM calls this register a timestamp divider.
@@ -358,6 +374,11 @@ A timestamp in a PTP message is 10 bytes:
 
 The PHY recognizes the four PTP event messages:
 Sync, Delay_Req, Pdelay_Req and Pdelay_Resp.
+It does not recognize PTP version 2.1 messages (minorVersionPTP 1),
+which linuxptp 4.x sends by default,
+so these are not timestamped.
+It recognizes only PTP:
+other packets, such as NTP, cannot be timestamped.
 It recognized them in Ethernet frames (L2) and in UDP over IPv4 and IPv6
 in every test.
 RX_CTL (0x0861) reads 0x000f,
@@ -375,10 +396,10 @@ nothing more is known about it.
 RX_TS_CAPTURE reads 0, and receive timestamps are inserted into messages all the same.
 What setting it does is not known.
 
-With SLICE_RX_EN clear, the PHY stopped updating the correctionField
-of received Pdelay_Req in receive mode 1,
-while it went on updating transmitted Pdelay_Resp in transmit mode 1.
-Whether it also stops inserting receive timestamps was not tested.
+With SLICE_RX_EN clear, received messages pass through unchanged
+in every receive mode:
+no timestamp is inserted, and the correctionField is not updated.
+Transmit processing is not affected.
 
 ### Modes
 
@@ -424,10 +445,10 @@ measured on the CM4 or CM5, inferred, or not known.
 
 | Mode | Transmit | Receive |
 | --- | --- | --- |
-| 0 | The fields checked were unchanged, and the transmit timestamp was still captured (measured). | Not known. |
-| 1 (UPDATE_CF) | The transmit time is added to the correctionField, the UDP checksum is kept valid, and the transmit timestamp is still captured (measured). | The receive time is subtracted from the correctionField, and no timestamp is inserted (inferred, below). |
-| 2 (REPLACE_TS_CF, INSERT_TS_48) | Not known. | Not known. |
-| 3 (REPLACE_TS, INSERT_TS_64) | The transmit timestamp is captured, and the transmit time is written into bytes 34-43. The UDP checksum is set to zero (measured). | An 8-byte receive timestamp is inserted after the header (measured). |
+| 0 | The fields checked were unchanged, and the transmit timestamp was still captured (measured). | The message is unchanged (measured). |
+| 1 (UPDATE_CF) | The transmit time is added to the correctionField, the UDP checksum is kept valid, and the transmit timestamp is still captured (measured). | The receive time is subtracted from the correctionField, and the UDP checksum is kept valid (measured). |
+| 2 (REPLACE_TS_CF, INSERT_TS_48) | Not known. | 8 bytes are inserted after the header: the receive time as a 64-bit count of nanoseconds, with the top 16 bits zero. The UDP checksum is set to zero (measured, IPv4). |
+| 3 (REPLACE_TS, INSERT_TS_64) | The transmit timestamp is captured, and the transmit time is written into bytes 34-43. The UDP checksum is set to zero (measured). | 8 bytes are inserted after the header: the receive time as 32 bits of seconds and 32 bits of nanoseconds. The UDP checksum is set to zero (measured, IPv4). |
 
 In transmit mode 3, the transmit time was seen in bytes 34-43
 of Sync, Delay_Req, Pdelay_Req and Pdelay_Resp.
@@ -440,19 +461,19 @@ The UDP checksum is set to zero in transmit mode 3 over IPv4 and IPv6.
 A zero checksum is allowed with IPv4 but not with IPv6,
 so a receiver discards such a message sent over UDPv6.
 
-Mode 1 was measured with Pdelay_Req in receive mode 1
-and Pdelay_Resp in transmit mode 1,
-and software copying the correctionField of the Pdelay_Req into the Pdelay_Resp.
-The correctionField of the Pdelay_Resp seen by the peer was then t3 - t2
-plus the correction software had added.
-The subtraction on receive is inferred from this,
-and from the correctionField growing by one second per second,
-with the PHC's time, when receive processing was turned off.
-The correctionField was also right when t2 and t3 were in different seconds.
-In these tests the PHC was set to a time a few hundred seconds after zero.
-With a PHC set to the current time,
-the time in nanoseconds multiplied by 65536 is too large for a 64-bit field.
-What the PHY does then is not known.
+In mode 1 the arithmetic is modulo 2^48 ns,
+on the 48 bits of whole nanoseconds in the correctionField (bits 63:16).
+The time used is a 48-bit count of nanoseconds, which wraps after about 78 hours.
+With the clock set to the current time,
+a received Sync in receive mode 1 had a correctionField of +34229.9 s,
+which is minus the receive time modulo 2^48 ns.
+Because the arithmetic is modular,
+subtracting t2 on receive and adding t3 on transmit leaves t3 - t2 whatever the time.
+With Pdelay_Req in receive mode 1, Pdelay_Resp in transmit mode 1,
+and software copying the correctionField of the Pdelay_Req into the Pdelay_Resp,
+the peer received t3 - t2 plus the correction software had added.
+This was right with the clock near zero and with it set to the current time,
+and when t2 and t3 were in different seconds.
 
 ### Transmit timestamp store
 
@@ -481,10 +502,14 @@ are not known.
 In receive mode 3 the PHY inserts the receive timestamp into the message,
 as 4 bytes of seconds and then 4 bytes of nanoseconds, most significant byte first,
 immediately after the 34-byte header.
-Removing these 8 bytes restores the message as it was sent,
-and the network stack then accepts it.
-Whether the PHY also changes the IP or UDP lengths, the UDP checksum or the frame check sequence
-has not been examined directly.
+The rest of the message follows unchanged, 8 bytes later.
+The frame becomes 8 bytes longer,
+but the IP and UDP length fields are not changed,
+and over IPv4 the UDP checksum is set to zero.
+Removing the 8 bytes restores the message as it was sent,
+apart from the checksum, which IPv4 allows to be zero.
+Over IPv6 a zero UDP checksum is not allowed;
+what the PHY does to the checksum of a received UDPv6 message has not been tested.
 
 ### Latency
 
@@ -518,8 +543,8 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x085B | DPLL_SELECT | 6 | heartbeat timestamp in seconds and nanoseconds | L |
 | 0x085C | SHADOW_CTRL | 10, 9, 7, 6 | load at every framesync: time code, SYNC_OUT, local time, frequency | L, O |
 | 0x085D | SHADOW_LOAD | 10, 9, 7, 6 | load at the next framesync: the same groups | L, O |
-| 0x085E | INTR_MASK | | not known | |
-| 0x085F | INTR_STATUS | 0 | heartbeat timestamp captured | L, M |
+| 0x085E | INTR_MASK | 0 | heartbeat interrupt mask; unmasking it raises no interrupt | M |
+| 0x085F | INTR_STATUS | 0 | heartbeat timestamp captured; cleared by reading the heartbeat timestamp | L, M |
 | | | 1 | transmit timestamp waiting | L, M |
 | 0x0860 | TX_CTL | | packet recognition on transmit; reads 0xc000 | O, M |
 | 0x0861 | RX_CTL | 3:0 | recognition enables on receive for 802.1AS, L2, UDPv4 and UDPv6, in OpenBCM's layout; reads 0x000f | O, M |
@@ -528,7 +553,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x0875 | NCO_TIME_0 | 15:0 | local time to load, bits 19:4 | L |
 | 0x0876 | NCO_TIME_1 | 15:0 | local time to load, bits 35:20 | L |
 | 0x0877 | NCO_TIME_2_CTRL | 11:0 | local time to load, bits 47:36 | L |
-| | | 14 | frequency from NCO_FREQ (FREQ_MDIO_SEL) | L, O |
+| | | 14 | frequency from NCO_FREQ (FREQ_MDIO_SEL); clear: nominal 8 ns | L, O, M |
 | 0x0878 | SYNC_OUT_0 | 15:0 | pulse train interval, bits 15:0 | L, O |
 | 0x0879 | SYNC_OUT_1 | 13:0 | pulse train interval, bits 29:16 | L, O |
 | | | 15:14 | pulse 1 width, bits 1:0, in units of 8 ns | L, O, M |
@@ -552,7 +577,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x0887 | HB_REG_1 | 15:0 | heartbeat nanoseconds, bits 31:16 | L, M |
 | 0x0888 | HB_REG_2 | 15:0 | heartbeat seconds, bits 15:0 | L, M |
 | 0x08EC | HB_REG_3 | 15:0 | heartbeat seconds, bits 31:16 | L, M |
-| 0x08ED | HB_REG_4 | | not known | L |
+| 0x08ED | HB_REG_4 | | not known; reads 0 | L, M |
 | 0x0889 | TS_REG_0 | 15:0 | transmit timestamp nanoseconds, bits 15:0 | L, M |
 | 0x088A | TS_REG_1 | 15:0 | transmit timestamp nanoseconds, bits 31:16 | L, M |
 | 0x088B | TS_REG_2 | 15:0 | transmit timestamp seconds, bits 15:0 | L, M |
@@ -571,16 +596,11 @@ Where a field has bits for several ports, only port 0 is listed.
 These questions are open.
 Most of them can be answered by writing registers.
 
-- What transmit mode 2, and receive modes 0 and 2, do.
-- What clears bit 0 and bit 1 of INTR_STATUS.
-- Whether the PHY holds more than one heartbeat timestamp,
-  and what happens to an unread one at the next framesync.
-- What HB_REG_4 holds, and whether anything records the source of a framesync.
-- How many transmit timestamps the PHY stores.
-- Whether SLICE_RX_EN clear also stops receive timestamp insertion.
+- What transmit mode 2 does.
+- What clears bit 1 of INTR_STATUS.
+- How many transmit timestamps the PHY stores, and what happens when it is full.
 - What TIME_SYNC and RX_TS_CAPTURE do.
-- Whether writing the local time with NCO_TIME_2_CTRL bit 14 clear changes the frequency source.
-- What the correctionField update does when the PHC holds the current time.
+- What the PHY does to the UDP checksum of a received UDPv6 message in receive modes 2 and 3.
 - The unit of the SYNC_OUT interval, and whether SYNOUT_TS bits 3:0 matter.
 - Which framesync source the CM4's SYNC_IN pin feeds.
 
@@ -592,6 +612,7 @@ Most of them can be answered by writing registers.
   `include/bcm/port.h` and `include/shared/port.h`.
 - The Raspberry Pi CM4 and CM5 datasheets, section 2.2 and the connector pinouts.
 - Measurements on Raspberry Pi CM4 and CM5 boards with linuxptp 4.2 against an Intel I226,
-  with packet captures at the I226 and register reads on the CM5.
+  with packet captures at the I226, register reads on the CM5,
+  and register experiments on the CM4 with captures of received messages on the CM4.
 - The rpi-cm4-ptp-guide (https://github.com/jclark/rpi-cm4-ptp-guide) and SatPulse's
   documentation (https://satpulse.net/howtos/measure.html), for PPS input on the CM4 and the SYNC_OUT pulse width.
