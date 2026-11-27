@@ -29,6 +29,23 @@ OpenBCM calls the packet processing for one port a slice.
 The third is the synchronization interface,
 which connects the clock to the SYNC_IN and SYNC_OUT pins
 and to events triggered by software.
+The processor reaches all of them through MDIO register accesses,
+separately from the packets, which pass between the PHY and the MAC.
+
+```mermaid
+flowchart LR
+    MAC[Ethernet MAC] <-->|packets| PKT
+    subgraph PHY[BCM54210PE]
+        PKT[Packet processing:<br>parser, editor,<br>transmit timestamp store]
+        NSE[Clock:<br>NCO, timecode, local time,<br>shadow registers]
+        SYN[Synchronization interface:<br>framesync, heartbeat capture,<br>pulse output]
+        NSE -->|time| PKT
+        NSE <--> SYN
+    end
+    PKT <-->|line signals| CABLE[Ethernet cable]
+    SYN <--> PINS[SYNC_IN, SYNC_OUT pins]
+    CPU[Processor] -->|MDIO| PHY
+```
 
 The PHY recognizes the four PTP event messages:
 Sync, Delay_Req, Pdelay_Req and Pdelay_Resp.
@@ -86,6 +103,11 @@ as the source of the frequency.
 OpenBCM's register definitions for related PHYs show that the frequency
 can instead come from an internal digital phase-locked loop.
 
+Bits 15:14 of NSE_CTRL select the global mode of the clock.
+OpenBCM names three modes:
+free-running, synchronized from SYNC_IN, and CPU-controlled framesync.
+The Linux driver sets both bits.
+
 ### Time formats
 
 The clock keeps time in two forms.
@@ -101,6 +123,16 @@ Timestamps of packets and of framesync events are read as
 TIMECODE_CTRL and DPLL_SELECT select this format;
 the driver sets both at initialization.
 
+| Form | Layout |
+| --- | --- |
+| Timecode load (TIME_CODE_0..4) | 48 bits of seconds, 32 bits of nanoseconds |
+| Local time load (NCO_TIME_0..2) | bits 47:4 of a nanosecond count |
+| Packet and heartbeat timestamps, as the driver sets them | 32 bits of seconds, 32 bits of nanoseconds |
+| Receive timestamp inserted in a message (receive mode 3) | 4 bytes of seconds, 4 bytes of nanoseconds |
+
+OpenBCM also describes a 48-bit binary capture form for related PHYs.
+The 16 ns granularity of the local time load does not apply to timestamps.
+
 ### Shadow registers and framesync
 
 A new time or frequency takes several 16-bit register writes.
@@ -110,10 +142,32 @@ time code, local time, frequency, SYNC_OUT settings.
 The selected values take effect together at the next framesync.
 
 A framesync is an event inside the clock.
-NSE_CTRL selects its sources:
-the SYNC_IN pins, the PHY's own SYNC_OUT,
-or a write to NSE_CTRL by software (bit 5, NSE_CPU_FRAMESYNC).
-A software framesync needs a 0 to 1 transition of that bit.
+It is not tied to any packet, and it can happen with no Ethernet traffic.
+Bits 5:2 of NSE_CTRL select its sources.
+OpenBCM lists four:
+
+| Source | Framesync |
+| --- | --- |
+| SYNC_IN0 | a long pulse on the SYNC_IN0 pin |
+| SYNC_IN1 | an edge on SYNC_IN1, which can share the SYNC_OUT pin |
+| SYNC_OUT | the PHY's own SYNC_OUT event |
+| CPU | a write to NSE_CTRL by software |
+
+The Linux driver uses the CPU source (bit 5, NSE_CPU_FRAMESYNC)
+and SYNC_IN1 (bit 3, NSE_SYNC1_FRAMESYNC).
+A software framesync needs a 0 to 1 transition of bit 5.
+
+```mermaid
+sequenceDiagram
+    participant SW as Software
+    participant SH as Shadow registers
+    participant ACT as Clock (active state)
+    SW->>SH: write new time and frequency (several 16-bit writes)
+    SW->>SH: SHADOW_LOAD: select which groups to load
+    SW->>ACT: framesync (NSE_CTRL, or SYNC_IN edge)
+    SH->>ACT: selected values take effect together
+    ACT-->>SW: heartbeat timestamp of the framesync, if enabled
+```
 
 A framesync can also capture the time.
 This is the heartbeat timestamp,
@@ -123,6 +177,11 @@ The Linux driver reads the clock this way:
 it triggers a framesync from software and reads the heartbeat timestamp.
 An edge on SYNC_IN captures the time in the same way,
 and the driver uses this for external timestamps (EXTTS).
+
+Heartbeat timestamps and packet timestamps are stored separately,
+with separate read sequences.
+Bit 0 of INTR_STATUS (INTC_FSYNC) is set when a heartbeat timestamp is waiting,
+and bit 1 (INTC_SOP) when a packet timestamp is.
 
 ## Packet timestamping
 
@@ -146,11 +205,46 @@ The upper byte has the same fields for a second set of messages,
 which the Linux driver calls the CPU side and does not use.
 
 The names in the table are the Linux driver's.
-OpenBCM uses the same numbering for all the related PHYs it supports:
+OpenBCM numbers the transmit modes the same way for all the related PHYs it supports:
 0 none, 1 update correctionField, 2 replace correctionField and origin timestamp,
 3 capture timestamp.
+Its receive modes are 0 none, 1 update correctionField, 2 insert timestamp,
+and 3 insert delay time.
+On this PHY, receive mode 3 inserts the receive timestamp.
 The descriptions are what was measured on the CM4,
 except where they say otherwise.
+
+Two PTP terms are needed to read the table.
+The correctionField is a 64-bit field in every PTP header,
+holding nanoseconds multiplied by 65536,
+which carries corrections to be added to the timestamps in the message.
+In two-step operation, software sends an event message,
+gets its transmit timestamp afterwards, and sends it in a second message.
+In one-step operation, the hardware puts the timing information
+into the event message itself as it is sent.
+
+```mermaid
+flowchart LR
+    subgraph TX[Transmit]
+        direction LR
+        T0[from MAC] --> TP{mode for this<br>message type}
+        TP -->|0| TA[unchanged]
+        TP -->|1| TB[correctionField<br>plus transmit time]
+        TP -->|3| TC[transmit time written<br>into bytes 34-43]
+        TA --> TW[to cable]
+        TB --> TW
+        TC --> TW
+        TP -.->|capture| TS[(transmit<br>timestamp store)]
+    end
+    subgraph RX[Receive]
+        direction LR
+        R0[from cable] --> RP{mode for this<br>message type}
+        RP -->|1| RB[correctionField<br>minus receive time]
+        RP -->|3| RC[8-byte receive time<br>inserted after header]
+        RB --> RW[to MAC]
+        RC --> RW
+    end
+```
 
 | Mode | Transmit | Receive |
 | --- | --- | --- |
@@ -199,11 +293,20 @@ then removes the 8 bytes, so that software sees the message as it was sent.
 
 At 1 Gb/s, receive timestamps are about 288 ns later than transmit timestamps,
 relative to the time the message passes the wire.
-The error is on receive.
-This was measured on a CM5 by comparing PPS timestamps of the PHY's clock
-with the clock corrected on receive and on transmit.
-Without a correction, the path delay measured over a short cable is about 140 ns.
-In ptp4l, `ingressLatency 288` corrects it.
+Over a direct cable of under a metre to an Intel I226,
+a CM4 or CM5 measures a path delay of 138-143 ns instead of a few nanoseconds.
+With `ingressLatency 288` in ptp4l, the path delay is -3 to 0 ns.
+The I226 itself measures -3 ns to another I226.
+
+Path delay shows only the difference between receive and transmit latency.
+To find which side the error is on,
+a test kernel on a CM5 corrected the timestamps in the driver,
+by 288 ns on receive or by 288 ns on transmit.
+Both gave a path delay of -3 ns.
+But a GNSS PPS, timestamped by the PHY's clock, moved by +159 ns with the receive correction
+and by -125 ns with the transmit correction.
+A pure receive error predicts +144 and -144.
+So the error is on receive.
 
 The PHY has registers that OpenBCM describes as transmit and receive timestamp offsets,
 at expansion addresses 0x0834/0x0835 and 0x0844/0x0845,
@@ -216,7 +319,10 @@ The PHY can generate a pulse on SYNC_OUT at a programmed time.
 SYNOUT_TS_0..2 hold the target time, as local time.
 SYNC_OUT_0..2 hold the pulse width and the interval for a pulse train,
 in units of 8 ns.
-NSE_CTRL bits 1:0 select a one-shot pulse or a pulse train.
+NSE_CTRL bits 1:0 select the output mode.
+OpenBCM names four:
+disabled, a one-shot pulse when the time matches the target,
+a pulse train, and a pulse train combined with a one-shot pulse.
 The Linux driver generates a pulse per second
 by programming a one-shot pulse for each second.
 It limits the pulse width to 511 units of 8 ns.
@@ -231,4 +337,5 @@ On the CM5, only SYNC_OUT is, and it can be used as an input or an output.
 - Figure 7 on page 26 of the BCM54285 datasheet, which shows the block diagram of a related design.
 - The Raspberry Pi CM4 and CM5 datasheets, section 2.2.
 - The Raspberry Pi kernel's `drivers/net/phy/broadcom.c` and `bcm-phy-ptp.c`, for the PHY ID.
-- Measurements on Raspberry Pi CM4 and CM5 boards with ptp4l against an Intel I226.
+- Measurements on Raspberry Pi CM4 and CM5 boards with linuxptp 4.2 against an Intel I226,
+  with packet captures at the I226.
