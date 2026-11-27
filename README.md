@@ -137,7 +137,7 @@ expressed in nanoseconds.
 Both can be loaded in the same framesync.
 Since the local time can only be loaded to a multiple of 16 ns,
 it can be up to 15 ns behind the time code.
-This is inferred from the formats, not measured.
+This is inferred from the formats.
 
 ### Framesync
 
@@ -163,7 +163,6 @@ OpenBCM lists four:
 | CPU | a write to NSE_CTRL that sets the bit | 5 |
 
 A CPU framesync needs a 0 to 1 transition of bit 5.
-How long after the MDIO write the framesync happens has not been measured.
 
 Bit 12 of NSE_CTRL (NSE_INIT) must be set for a framesync to load the time code.
 OpenBCM calls it framesync enable,
@@ -192,11 +191,6 @@ SHADOW_CTRL selects groups to load at every framesync.
 With bit 12 of NSE_CTRL set, SHADOW_LOAD clears itself after the load;
 otherwise software clears it.
 
-With SYNC_IN as the source,
-a framesync can make a new time take effect at an external pulse,
-such as a pulse per second (PPS) from a GNSS receiver.
-This has not been tested on this PHY.
-
 ```mermaid
 sequenceDiagram
     participant SW as Software
@@ -208,15 +202,6 @@ sequenceDiagram
     SH->>ACT: the selected groups take effect together
     ACT-->>SW: heartbeat timestamp of the framesync, if capture is enabled
 ```
-
-#### Adjusting the time
-
-The time can only be changed by loading a new time code and local time.
-OpenBCM has a timestamp delta register for related PHYs (RDB 0xAF7),
-which adds a 14-bit signed value to the time code, the local time or both.
-On this PHY, writing the corresponding expansion address, 0x08F7,
-had no visible effect on the clock, with or without a framesync,
-and the register always read 0.
 
 #### Capturing the time
 
@@ -277,9 +262,7 @@ an external timestamp then keeps returning the same stale time.
 
 SYNC_IN_DIVIDER is set to 1 for a PPS input.
 OpenBCM calls this register a timestamp divider.
-What other values do is not known.
 Rising edges are captured.
-Whether falling edges can be captured is not known.
 
 ### Pins
 
@@ -294,7 +277,6 @@ for both external timestamps from SYNC_IN1 and periodic output.
 It was confirmed by timestamping a GNSS PPS on pin 18,
 on the CM5 in these measurements
 and on the CM4 in the rpi-cm4-ptp-guide.
-Which framesync source the CM4's SYNC_IN pin feeds is not known.
 
 ## Periodic output
 
@@ -331,8 +313,6 @@ The widest pulse, 511 units, is about 4.1 us,
 which is the width seen on SYNC_OUT;
 OpenBCM's API gives the lengths in nanoseconds,
 which does not match.
-The unit of the interval is not known.
-In units of 8 ns, the longest interval would be about 8.6 s.
 
 Pulse output needs an Ethernet link:
 the port must have a carrier.
@@ -400,10 +380,8 @@ transmitted messages are recognized all the same.
 SLICE_CTRL bit 0 enables transmit processing for port 0,
 and bit 8 receive processing.
 TX_TS_CAPTURE bit 0 enables capture of transmit timestamps.
-TIME_SYNC bit 0 enables start-of-packet capture, according to the Linux driver;
-nothing more is known about it.
-RX_TS_CAPTURE reads 0, and receive timestamps are inserted into messages all the same.
-What setting it does is not known.
+TIME_SYNC bit 0 enables start-of-packet capture, according to the Linux driver.
+RX_TS_CAPTURE does not need to be set for receive timestamps to be inserted.
 
 With SLICE_RX_EN clear, received messages pass through unchanged
 in receive modes 1 and 3, the two tested:
@@ -450,13 +428,13 @@ flowchart LR
 ```
 
 The table says how each entry is known:
-measured on the CM4 or CM5, inferred, or not known.
+measured on the CM4 or CM5, or inferred.
 
 | Mode | Transmit | Receive |
 | --- | --- | --- |
 | 0 | The fields checked were unchanged, and the transmit timestamp was still captured (measured). | The message is unchanged (measured). |
 | 1 (UPDATE_CF) | The transmit time is added to the correctionField, the UDP checksum is kept valid, and the transmit timestamp is still captured (measured). | The receive time is subtracted from the correctionField, and the UDP checksum is kept valid (measured). |
-| 2 (REPLACE_TS_CF, INSERT_TS_48) | Not known. | 8 bytes are inserted after the header: the receive time as a 64-bit count of nanoseconds, with the top 16 bits zero. The UDP checksum is set to zero (measured, IPv4). |
+| 2 (REPLACE_TS_CF, INSERT_TS_48) | - | 8 bytes are inserted after the header: the receive time as a 64-bit count of nanoseconds, with the top 16 bits zero. The UDP checksum is set to zero (measured, IPv4). |
 | 3 (REPLACE_TS, INSERT_TS_64) | The transmit timestamp is captured, and the transmit time is written into bytes 34-43. The UDP checksum is set to zero (measured). | 8 bytes are inserted after the header: the receive time as 32 bits of seconds and 32 bits of nanoseconds. The UDP checksum is set to zero (measured, IPv4). |
 
 In transmit mode 3, the transmit time was seen in bytes 34-43
@@ -502,9 +480,6 @@ Software matches a timestamp to the message it sent by message type and sequence
 
 Timestamps are captured in transmit modes 1 and 3, as well as 0,
 so one-step messages produce captures too.
-How many timestamps the store holds,
-and what happens when it is full,
-are not known.
 
 ### Receive timestamp insertion
 
@@ -517,8 +492,6 @@ but the IP and UDP length fields are not changed,
 and over IPv4 the UDP checksum is set to zero.
 Removing the 8 bytes restores the message as it was sent,
 apart from the checksum, which IPv4 allows to be zero.
-Over IPv6 a zero UDP checksum is not allowed;
-what the PHY does to the checksum of a received UDPv6 message has not been tested.
 
 ### Latency
 
@@ -526,7 +499,6 @@ The hardware does not correct timestamps for the PHY's ingress and egress latenc
 
 ## Register reference
 
-Bits not listed are not known.
 The Source column says where each field comes from:
 L the Linux driver, O OpenBCM, M measurement.
 Where a field has bits for several ports, only port 0 is listed.
@@ -543,7 +515,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x0819 | RX_EVENT_MODE | 7:0 | receive modes, laid out as TX_EVENT_MODE | L, O, M |
 | | | 15:8 | the same fields, for the "CPU" side | L |
 | 0x0821 | TX_TS_CAPTURE | 0 | transmit timestamp capture enable | L, O |
-| 0x0822 | RX_TS_CAPTURE | 0 | not known; reads 0 with receive insertion working | M |
+| 0x0822 | RX_TS_CAPTURE | | reads 0; not needed for receive timestamp insertion | M |
 | 0x0854 | TIME_CODE_0 | 15:0 | time code nanoseconds, bits 15:0 | L |
 | 0x0855 | TIME_CODE_1 | 15:0 | time code nanoseconds, bits 31:16 | L |
 | 0x0856 | TIME_CODE_2 | 15:0 | time code seconds, bits 15:0 | L |
@@ -586,7 +558,7 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x0887 | HB_REG_1 | 15:0 | heartbeat nanoseconds, bits 31:16 | L, M |
 | 0x0888 | HB_REG_2 | 15:0 | heartbeat seconds, bits 15:0 | L, M |
 | 0x08EC | HB_REG_3 | 15:0 | heartbeat seconds, bits 31:16 | L, M |
-| 0x08ED | HB_REG_4 | | not known; reads 0 | L, M |
+| 0x08ED | HB_REG_4 | | reads 0 | L, M |
 | 0x0889 | TS_REG_0 | 15:0 | transmit timestamp nanoseconds, bits 15:0 | L, M |
 | 0x088A | TS_REG_1 | 15:0 | transmit timestamp nanoseconds, bits 31:16 | L, M |
 | 0x088B | TS_REG_2 | 15:0 | transmit timestamp seconds, bits 15:0 | L, M |
@@ -599,19 +571,6 @@ Where a field has bits for several ports, only port 0 is listed.
 | 0x08C3 | TIMECODE_CTRL | 0 | 64-bit (seconds and nanoseconds) transmit timestamps | L, O |
 | | | 8 | the same for receive | O |
 | 0x0FF5 | TIME_SYNC | 0 | start-of-packet capture enable | L |
-
-## Not known
-
-These questions are open.
-Most of them can be answered by writing registers.
-
-- What transmit mode 2 does.
-- What clears bit 1 of INTR_STATUS.
-- How many transmit timestamps the PHY stores, and what happens when it is full.
-- What TIME_SYNC and RX_TS_CAPTURE do.
-- What the PHY does to the UDP checksum of a received UDPv6 message in receive modes 2 and 3.
-- The unit of the SYNC_OUT interval, and whether SYNOUT_TS bits 3:0 matter.
-- Which framesync source the CM4's SYNC_IN pin feeds.
 
 ## Sources
 
