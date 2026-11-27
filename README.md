@@ -397,7 +397,7 @@ RX_TS_CAPTURE reads 0, and receive timestamps are inserted into messages all the
 What setting it does is not known.
 
 With SLICE_RX_EN clear, received messages pass through unchanged
-in every receive mode:
+in receive modes 1 and 3, the two tested:
 no timestamp is inserted, and the correctionField is not updated.
 Transmit processing is not affected.
 
