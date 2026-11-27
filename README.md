@@ -10,8 +10,225 @@ the Linux driver;
 Broadcom's OpenBCM SDK, which supports related PHYs;
 and measurements on CM4 and CM5 boards.
 
-Linux does not have a separate entry for the BCM54210PE.
-It identifies the chip by its PHY ID, 0x600d84a2, as a BCM54210E,
-and the bcm-phy-ptp driver handles its PTP hardware.
+The BCM54210PE reports the same PHY ID as the BCM54213PE,
+which is used on the Raspberry Pi 4/5 and does not support PTP.
+Mainline Linux calls this BCM54210E.
 
 The document was written by an AI coding assistant, working from these sources under my direction.
+
+## Overview
+
+The PTP hardware has three parts.
+The first is a clock,
+which Broadcom calls the network synchronization engine (NSE).
+Linux exposes it as a PTP hardware clock (PHC).
+The second is packet processing,
+which recognizes PTP event messages passing through the PHY in each direction,
+timestamps them, and can modify them.
+OpenBCM calls the packet processing for one port a slice.
+The third is the synchronization interface,
+which connects the clock to the SYNC_IN and SYNC_OUT pins
+and to events triggered by software.
+
+The PHY recognizes the four PTP event messages:
+Sync, Delay_Req, Pdelay_Req and Pdelay_Resp.
+OpenBCM's documentation of related PHYs says that PTP can be recognized
+directly in Ethernet frames and in UDP over IPv4 or IPv6.
+On the CM4, the PHY was measured with PTP over L2 and over UDP on IPv4 and IPv6.
+
+## Register access
+
+The PTP registers are in the PHY's expansion register space.
+To access one, write its address to MDIO register 0x17,
+then read or write its value through MDIO register 0x15.
+All registers are 16 bits wide.
+Larger values are spread over several registers.
+
+OpenBCM accesses the same registers through a different mechanism, called RDB.
+Its addresses for them are of the form 0xAxx rather than 0x08xx.
+For example, TX_TS_CAPTURE is expansion register 0x0821 in Linux and RDB register 0xA21 in OpenBCM.
+
+The register names below are those used by the Linux driver.
+
+| Function | Registers | Expansion address |
+| --- | --- | --- |
+| Enable packet processing in each direction | SLICE_CTRL | 0x0810 |
+| Select the mode for each transmitted event message type | TX_EVENT_MODE | 0x0811 |
+| Select the mode for each received event message type | RX_EVENT_MODE | 0x0819 |
+| Enable capture of transmit and receive timestamps | TX_TS_CAPTURE, RX_TS_CAPTURE | 0x0821, 0x0822 |
+| Load the time in seconds and nanoseconds | TIME_CODE_0..4 | 0x0854..0x0858 |
+| Select the heartbeat timestamp format | DPLL_SELECT | 0x085B |
+| Select values to load on a framesync | SHADOW_CTRL, SHADOW_LOAD | 0x085C, 0x085D |
+| Interrupt mask and status | INTR_MASK, INTR_STATUS | 0x085E, 0x085F |
+| Clock frequency | NCO_FREQ_LSB, NCO_FREQ_MSB | 0x0873, 0x0874 |
+| Load the local time; frequency source | NCO_TIME_0, NCO_TIME_1, NCO_TIME_2_CTRL | 0x0875..0x0877 |
+| SYNC_OUT pulse width and interval | SYNC_OUT_0..2 | 0x0878..0x087A |
+| SYNC_IN divider | SYNC_IN_DIVIDER | 0x087B |
+| SYNC_OUT target time | SYNOUT_TS_0..2 | 0x087C..0x087E |
+| Clock mode, framesync sources, capture, SYNC_OUT | NSE_CTRL | 0x087F |
+| Read a packet timestamp | TS_READ_CTRL, TS_REG_0..3, TS_INFO_0..1 | 0x0885, 0x0889..0x088B, 0x08C4, 0x088C..0x088D |
+| Read a heartbeat timestamp | HB_STAT_CTRL, HB_REG_0..4 | 0x088E, 0x0886..0x0888, 0x08EC..0x08ED |
+| Timestamp format for packets | TIMECODE_CTRL | 0x08C3 |
+| Enable timestamp capture | TIME_SYNC | 0x0FF5 |
+
+## The clock
+
+### Frequency
+
+The clock is driven by a numerically controlled oscillator (NCO).
+On each tick of a 125 MHz reference clock, the NCO adds an increment to the time.
+The nominal increment is 8 ns,
+written to NCO_FREQ_MSB and NCO_FREQ_LSB as 8 << 28 (0x80000000).
+A larger value makes the clock run faster.
+The Linux driver adjusts the frequency by changing this value.
+Bit 14 of NCO_TIME_2_CTRL (FREQ_MDIO_SEL) selects the value written over MDIO
+as the source of the frequency.
+OpenBCM's register definitions for related PHYs show that the frequency
+can instead come from an internal digital phase-locked loop.
+
+### Time formats
+
+The clock keeps time in two forms.
+The timecode is 48 bits of seconds and 32 bits of nanoseconds,
+loaded through TIME_CODE_0..4.
+The local time is a binary count of nanoseconds.
+NCO_TIME_0..2 load bits 47:4 of it, so a loaded value has a granularity of 16 ns.
+The Linux driver loads both forms together when it sets the time.
+It also uses the local time for the target time of a SYNC_OUT pulse.
+
+Timestamps of packets and of framesync events are read as
+32 bits of seconds and 32 bits of nanoseconds.
+TIMECODE_CTRL and DPLL_SELECT select this format;
+the driver sets both at initialization.
+
+### Shadow registers and framesync
+
+A new time or frequency takes several 16-bit register writes.
+These go into shadow registers,
+and SHADOW_LOAD selects which groups of values are to be loaded:
+time code, local time, frequency, SYNC_OUT settings.
+The selected values take effect together at the next framesync.
+
+A framesync is an event inside the clock.
+NSE_CTRL selects its sources:
+the SYNC_IN pins, the PHY's own SYNC_OUT,
+or a write to NSE_CTRL by software (bit 5, NSE_CPU_FRAMESYNC).
+A software framesync needs a 0 to 1 transition of that bit.
+
+A framesync can also capture the time.
+This is the heartbeat timestamp,
+enabled by bit 13 of NSE_CTRL (NSE_CAPTURE_EN)
+and read through HB_REG_0..4.
+The Linux driver reads the clock this way:
+it triggers a framesync from software and reads the heartbeat timestamp.
+An edge on SYNC_IN captures the time in the same way,
+and the driver uses this for external timestamps (EXTTS).
+
+## Packet timestamping
+
+### Enabling
+
+SLICE_CTRL enables packet processing:
+bit 0 (SLICE_TX_EN) for transmitted messages and bit 8 (SLICE_RX_EN) for received ones.
+TX_TS_CAPTURE enables capture of transmit timestamps,
+and TIME_SYNC bit 0 enables timestamp capture as a whole.
+
+With SLICE_RX_EN clear, received messages are not processed.
+This was measured with one-step P2P (described below):
+when SLICE_RX_EN was cleared, the PHY stopped updating received Pdelay_Req,
+while it went on updating transmitted Pdelay_Resp.
+
+### Modes
+
+TX_EVENT_MODE and RX_EVENT_MODE each have a 2-bit mode for each event message type,
+at bits 1:0 for Sync, 3:2 for Delay_Req, 5:4 for Pdelay_Req and 7:6 for Pdelay_Resp.
+The upper byte has the same fields for a second set of messages,
+which the Linux driver calls the CPU side and does not use.
+
+The names in the table are the Linux driver's.
+OpenBCM uses the same numbering for all the related PHYs it supports:
+0 none, 1 update correctionField, 2 replace correctionField and origin timestamp,
+3 capture timestamp.
+The descriptions are what was measured on the CM4,
+except where they say otherwise.
+
+| Mode | Transmit | Receive |
+| --- | --- | --- |
+| 0 | The message is sent unchanged. The transmit timestamp is still captured. | Not measured. |
+| 1 (UPDATE_CF) | The transmit time is added to the correctionField. The UDP checksum is updated to match. The transmit timestamp is still captured. | The receive time is subtracted from the correctionField. No timestamp is inserted. The UDP checksum is updated to match. |
+| 2 (REPLACE_TS_CF on transmit, INSERT_TS_48 on receive) | Not measured. | Not measured. |
+| 3 (REPLACE_TS on transmit, INSERT_TS_64 on receive) | The transmit timestamp is captured and also written into bytes 34-43 of the message, the originTimestamp field of Sync and Delay_Req. The UDP checksum is set to zero. | An 8-byte receive timestamp is inserted after the PTP header. |
+
+The receive half of mode 1 was not observed directly.
+What was measured is that with Pdelay_Req in receive mode 1 and Pdelay_Resp in transmit mode 1,
+the correctionField of the Pdelay_Resp increases by the time between receiving the Pdelay_Req and sending the Pdelay_Resp.
+This is what one-step P2P needs:
+software copies the correctionField of the Pdelay_Req into the Pdelay_Resp.
+The result was correct when the second changed between the two,
+so the subtraction and addition use the full time, not just the nanoseconds.
+
+In mode 3 the transmit time was seen in bytes 34-43 of Sync and of Pdelay_Resp.
+In a two-step Pdelay_Resp these bytes are requestReceiptTimestamp,
+so mode 3 overwrites it with the transmit time.
+
+Setting the UDP checksum to zero is allowed with IPv4 but not with IPv6.
+A receiver drops a UDP over IPv6 packet with a zero checksum.
+So a message sent in transmit mode 3 cannot be received over UDPv6.
+
+### Transmit timestamps
+
+Captured transmit timestamps are held in the PHY until software reads them.
+Bit 1 of INTR_STATUS (INTC_SOP) is set while a captured timestamp is waiting.
+To read one, write 1 to TS_READ_CTRL, read the four TS_REG registers and the two TS_INFO registers,
+then write 2 and then 0 to TS_READ_CTRL.
+TS_REG_0 and TS_REG_1 hold the nanoseconds, low half first,
+and TS_REG_2 and TS_REG_3 the seconds.
+TS_INFO_0 holds the sequenceId of the message.
+In TS_INFO_1, bits 15:12 are the message type and bit 11 is set for a transmitted message.
+Software matches a captured timestamp to the message it sent by message type and sequenceId.
+
+### Receive timestamps
+
+In receive mode 3 the PHY inserts the receive timestamp into the message itself,
+as 4 bytes of seconds followed by 4 bytes of nanoseconds,
+immediately after the 34-byte PTP header.
+The Linux driver reads the timestamp from there,
+then removes the 8 bytes, so that software sees the message as it was sent.
+
+### Timestamp latency
+
+At 1 Gb/s, receive timestamps are about 288 ns later than transmit timestamps,
+relative to the time the message passes the wire.
+The error is on receive.
+This was measured on a CM5 by comparing PPS timestamps of the PHY's clock
+with the clock corrected on receive and on transmit.
+Without a correction, the path delay measured over a short cable is about 140 ns.
+In ptp4l, `ingressLatency 288` corrects it.
+
+The PHY has registers that OpenBCM describes as transmit and receive timestamp offsets,
+at expansion addresses 0x0834/0x0835 and 0x0844/0x0845,
+and a receive link delay at 0x0824/0x0825.
+Writing them had no effect on the timestamps Linux uses.
+
+## SYNC_OUT
+
+The PHY can generate a pulse on SYNC_OUT at a programmed time.
+SYNOUT_TS_0..2 hold the target time, as local time.
+SYNC_OUT_0..2 hold the pulse width and the interval for a pulse train,
+in units of 8 ns.
+NSE_CTRL bits 1:0 select a one-shot pulse or a pulse train.
+The Linux driver generates a pulse per second
+by programming a one-shot pulse for each second.
+It limits the pulse width to 511 units of 8 ns.
+
+On the CM4, SYNC_IN and SYNC_OUT are both brought out to the module connector.
+On the CM5, only SYNC_OUT is, and it can be used as an input or an output.
+
+## Sources
+
+- Linux `drivers/net/phy/bcm-phy-ptp.c` and `drivers/net/phy/bcm-phy-lib.c`.
+- OpenBCM SDK 6.5.27: `src/soc/phy/phy542xx.c`, `src/soc/phy/phy542xx_regdefs.h` and `include/bcm/port.h`.
+- Figure 7 on page 26 of the BCM54285 datasheet, which shows the block diagram of a related design.
+- The Raspberry Pi CM4 and CM5 datasheets, section 2.2.
+- The Raspberry Pi kernel's `drivers/net/phy/broadcom.c` and `bcm-phy-ptp.c`, for the PHY ID.
+- Measurements on Raspberry Pi CM4 and CM5 boards with ptp4l against an Intel I226.
