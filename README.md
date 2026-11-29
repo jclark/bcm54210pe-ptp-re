@@ -154,6 +154,10 @@ Bits 5:2 of NSE_CTRL select the sources:
 | SYNC_OUT | the PHY's own SYNC_OUT event | 4 |
 | CPU | a write to NSE_CTRL that sets the bit | 5 |
 
+SYNC_IN0 and SYNC_IN1 are OpenBCM's names for the two sources
+that are driven by external signals.
+Which connector pins carry them is described under Pins.
+
 A CPU framesync needs a 0 to 1 transition of bit 5.
 
 Bit 12 of NSE_CTRL (NSE_INIT) must be set for a framesync to load the time code.
@@ -251,13 +255,102 @@ Rising edges are captured.
 
 ### Pins
 
-On the CM4, the module connector has SYNC_IN on pin 16 and SYNC_OUT on pin 18.
-On the CM5, pin 16 is no longer SYNC_IN,
-and pin 18, SYNC_OUT, can be configured as an input.
+The PHY's sync signals are the two framesync inputs, SYNC_IN0 and SYNC_IN1,
+and the periodic output, SYNC_OUT.
+Broadcom describes the pins for them in an application note,
+"IEEE-1588 for Timing Applications", which is not public
+(according to a former Broadcom engineer in
+[raspberrypi/linux#4151](https://github.com/raspberrypi/linux/issues/4151#issuecomment-785418272)).
+OpenBCM has no register that routes these signals to pins.
 
-SYNC_IN1 uses the SYNC_OUT pin, pin 18, on both boards.
+The datasheet names of the module connector pins do not match the signals:
+
+| Connector pin | CM4 datasheet name | CM5 datasheet name | CM4 IO board | PHY signals |
+| --- | --- | --- | --- | --- |
+| 16 | Ethernet_SYNC_IN | Fan_Tacho | J2 pin 8 | SYNC_IN0 on the CM4; none on the CM5 |
+| 18 | Ethernet_SYNC_OUT | Ethernet_SYNC_OUT | J2 pin 9 | SYNC_OUT and SYNC_IN1 on both |
+
+So the pin named SYNC_OUT is also the input that timestamps edges.
+The CM5 datasheet says that this pin may be configured as an input;
+the CM4 datasheet calls it an output, but SYNC_IN1 works on it in the same way.
+The pin named SYNC_IN, on the CM4 only, carries SYNC_IN0,
+which does not timestamp edges in the usual way (see SYNC_IN0 below).
+
+These connections are fixed.
+Pin 18 is one electrical node:
+the SYNC_OUT driver can drive it,
+and the SYNC_IN1 input sees its voltage, whatever is driving it.
+It is not known whether this is one pad on the PHY,
+or two pads that the module joins.
+When the output mode (NSE_CTRL bits 1:0) is 0, the PHY does not drive the pin,
+since an external PPS on it is timestamped normally.
+It is not known whether the pin is driven between pulses in one-shot mode.
+
 So external timestamps and periodic output share one pin,
-and cannot be used at the same time.
+and cannot be used at the same time with two different signals.
+
+Because the input sees the pin's own output,
+SYNC_IN1 can timestamp the PHY's own pulses.
+With SYNC_IN1 selected while a one-shot pulse fires,
+the heartbeat timestamp is 40 to 47 ns after the pulse's target time
+in register-level experiments,
+and exactly 40 ns in every event in a test with a modified Linux driver.
+This is the delay from the target time through the output path, the pin and the input path.
+It does not depend on the pulse width.
+It cannot be split into its output and input parts,
+but it is an upper bound on each.
+It was measured with nothing connected to the pin.
+
+The Linux driver has one PTP pin, named SYNC_OUT, which is connector pin 18.
+Its EXTTS channel 0 is SYNC_IN1 with heartbeat capture,
+and its PEROUT channel 0 is SYNC_OUT.
+Assigning a function to the pin writes no register;
+it only decides which of the two channels can be enabled.
+
+### SYNC_IN0
+
+SYNC_IN0 is on connector pin 16 of the CM4 only.
+It does not timestamp edges in the way SYNC_IN1 does.
+OpenBCM describes its framesync as "long pulse on SyncIn0",
+and configures it with two registers:
+a length threshold, 0x0880, and an event offset, 0x0881.
+Measurements on a CM4 fit this model:
+
+1. A counter starts at the rising edge of a pulse.
+   It counts nanoseconds and wraps every 2^20 ns, about 1.05 ms.
+2. At the falling edge, the pulse is accepted
+   if it was longer than 8 ns times the length threshold.
+3. After the falling edge, the framesync happens the next time
+   the counter equals 8 ns times the event offset.
+
+The heartbeat timestamp is then
+the rising edge + 8 ns x offset + about 41 ns + n x 2^20 ns,
+where n is the number of times the counter wrapped before the framesync.
+The 41 ns was measured with a SYNC_OUT pulse looped back to SYNC_IN0 by a jumper,
+so it includes the delay of the output path as well as the input path.
+
+Both registers are in units of 8 ns.
+Their reset values are 4 (32 ns) and 8 (64 ns).
+The largest offset, 0xFFFF, is 524 us.
+A threshold of 0 accepts no pulses.
+The comparison with the threshold does not wrap:
+a 100 ms pulse is accepted with thresholds of 0xB000, 0xC000 and 0xFFFF.
+Where the pulse falls within the second makes no difference.
+
+So with the reset values, for the pulses tested (100 ns to 100 ms),
+the timestamp is 2^20 ns plus about 105 ns after the rising edge.
+If the offset reaches past the falling edge,
+the framesync happens at the matching count, without a wrap.
+For pulses longer than 524 us, there is always a wrap,
+and nothing records how many.
+The rising edge can then only be recovered if the pulse width is known to within about 0.5 ms.
+For example, a 100 ms GNSS PPS gives n = 96 with the reset offset,
+and n = 95 with an offset of 0xC000 (393 us).
+
+This also explains reports that SYNC_IN0 timestamps the falling edge.
+With an offset of 0x200 (4096 ns) and the widest periodic output pulse (4088 ns),
+the timestamp falls about 50 ns after the falling edge,
+and in some seconds 2^20 ns later.
 
 ## Periodic output
 
@@ -511,6 +604,8 @@ Where a field has bits for several ports, only port 0 is listed.
 | | | | 12 | NSE_INIT, framesync enable; needed to load the time code | L, O |
 | | | | 13 | heartbeat capture enable | L, O, M |
 | | | | 15:14 | global mode: 1 free-running, 2 SYNC_IN, 3 CPU | L, O |
+| 0x0880 | 0xA80 | SYNC_IN0 threshold | 15:0 | shortest pulse accepted on SYNC_IN0, in units of 8 ns; reset 4 | O, M |
+| 0x0881 | 0xA81 | SYNC_IN0 offset | 15:0 | SYNC_IN0 framesync at this count from the rising edge, in units of 8 ns, after the falling edge; reset 8 | O, M |
 | 0x0885 | 0xA85 | TS_READ_CTRL | 0 | start reading a transmit timestamp | L |
 | | | | 1 | end reading | L |
 | 0x0886 | 0xA86 | HB_REG_0 | 15:0 | heartbeat nanoseconds, bits 15:0 | L, M |
@@ -540,4 +635,9 @@ Where a field has bits for several ports, only port 0 is listed.
 - The Raspberry Pi CM4 and CM5 datasheets, section 2.2 and the connector pinouts.
 - Measurements on Raspberry Pi CM4 and CM5 boards with linuxptp 4.2 against an Intel I226,
   with packet captures at the I226, register reads on the CM5,
-  and register experiments on the CM4 with captures of received messages on the CM4.
+  register experiments on the CM4 with captures of received messages on the CM4,
+  and experiments on the CM4 with periodic output pulses looped back to the sync inputs
+  and with a GNSS PPS on SYNC_IN.
+- Lasse Johnsen's comments in [raspberrypi/linux#4151](https://github.com/raspberrypi/linux/issues/4151)
+  (2022-05-25 and 2022-08-15) and his `lj-jl-merge` branch of timebeat-app/linux,
+  for the SYNC_IN0 registers and the report that SYNC_IN0 timestamps the falling edge.
